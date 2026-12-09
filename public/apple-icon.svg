@@ -1,0 +1,12 @@
+<svg width="180" height="180" viewBox="0 0 180 180" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="tealGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0E757A" />
+      <stop offset="100%" stop-color="#0C6266" />
+    </linearGradient>
+  </defs>
+  <rect width="180" height="180" rx="39.6" fill="url(#tealGrad)" />
+  <!-- Letter O with home roof flourish -->
+  <circle cx="90" cy="95.4" r="46.800000000000004" fill="none" stroke="#FFFFFF" stroke-width="14.4" />
+  <polygon points="90,28.8 43.199999999999996,68.4 136.8,68.4" fill="#E68A00" />
+</svg>
