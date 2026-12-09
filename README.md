@@ -2,6 +2,8 @@
 
 Osmida is a Nellore-focused home-services platform prototype. The repository combines a customer booking website, booking and payment APIs, an operations console, a service-partner portal, and integrations for messaging, email, payments, AI assistance, and workflow automation.
 
+**Live website:** [home.osmida.com](https://home.osmida.com/)
+
 The primary residential offering in the current booking flow is four standardized services: bathroom cleaning, kitchen cleaning, dishwashing, and general house help. The project also contains older AC, pest-control, inspection, and catalog-related code; those files do not all represent active, end-to-end products.
 
 ## At a glance
