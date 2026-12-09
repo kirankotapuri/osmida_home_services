@@ -31,7 +31,8 @@ The primary residential offering in the current booking flow is four standardize
 
 ### Service-partner experience
 
-- Partner PIN login, registration pending operations approval, and PIN recovery flow.
+- Partner PIN login using scrypt-hashed PINs and a signed HttpOnly session cookie; existing plaintext PINs are upgraded after a successful login.
+- Partner registration pending operations approval and OTP-based PIN recovery.
 - Online/offline state and a jobs view for offered, active, and completed work.
 - Job offer acceptance/decline and operational status updates.
 - Start-OTP flow, job timer, gate-arrival status, before/after camera capture, and job completion flow.
@@ -135,11 +136,14 @@ The residential schema includes:
 - `admin_settings` — pricing and service-zone settings.
 - `bookings` — service selection, schedule, customer, worker, status, payment, OTP, photo, rating, and complaint fields.
 - `service_partners` — partner contact, skills, status, coverage, and payout-related fields.
+- `partner_auth_attempts` — persistent partner-login lockouts after repeated incorrect PINs.
 - `partner_job_assignments` — dispatch and job execution state.
+- `partner_sos_alerts` — partner emergency reports and location metadata.
 - `worker_payouts` — payout ledger.
 - `ratings_complaints` — ratings and complaint records.
 
 The separate lead/inspection pipeline uses entities such as `leads`, `inspections`, `quotes`, and `data_deletion_requests`. There are multiple schema and migration files; check which schema version is actually deployed before running SQL.
+Apply `20261209_partner_auth_security.sql`, `20261209_partner_job_fields.sql`, and `20261209_partner_sos_alerts.sql` before deploying the partner portal changes. Partner tables are intentionally available only to server-side service-role APIs; do not restore anonymous table access.
 
 ## Local development
 
@@ -168,7 +172,7 @@ Open [http://localhost:3000](http://localhost:3000). Next.js refreshes the page 
 | `npm run typecheck` | Run TypeScript without emitting files |
 | `npm run lint` | Run ESLint |
 
-No automated test runner or test files are currently configured in the repository.
+Focused partner-auth tests run with `npm test` (Node.js 22.6 or newer).
 
 ## Environment configuration
 
@@ -180,6 +184,9 @@ Create a local `.env.local` file for development. Do not commit credentials. Onl
 | `SUPABASE_SERVICE_ROLE_KEY` | Server-side Supabase operations; keep private and never prefix with `NEXT_PUBLIC_` |
 | `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_APP_URL` | Site and callback URLs |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_SESSION_SECRET` | Admin login and session signing |
+| `PARTNER_SESSION_SECRET` | Signs the HttpOnly partner-portal session cookie; generate a separate random secret |
+| `PARTNER_DISPATCH_SECRET` | Authenticates the server-to-server partner-dispatch request |
+| `ALLOW_TEST_DATA_RESET` | Set to `true` only in non-production to enable the in-memory test reset endpoint; persisted records are never deleted by it |
 | `NEXT_PUBLIC_SUPPORT_PHONE` | Optional public support phone/WhatsApp number |
 | `OSMIDA_UPI_ID` | Optional merchant UPI ID for direct UPI intents |
 | `ANTHROPIC_API_KEY` or `CLAUDE_API_KEY` | AI intent, support, photo-QC, and complaint features |

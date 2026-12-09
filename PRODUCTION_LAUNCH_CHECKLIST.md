@@ -205,6 +205,12 @@ To allow customers to sign in with their Gmail accounts with 1 click:
 
 ## 7. 🔐 Production Security Environment Variables Checklist
 
+Before deploying the partner portal changes, apply these SQL migrations to the production Supabase project:
+
+1. `supabase/migrations/20261209_partner_auth_security.sql`
+2. `supabase/migrations/20261209_partner_job_fields.sql`
+3. `supabase/migrations/20261209_partner_sos_alerts.sql`
+
 Ensure your production environment variables (on Vercel, Supabase, or AWS) contain the following secure values:
 
 ```env
@@ -212,6 +218,8 @@ Ensure your production environment variables (on Vercel, Supabase, or AWS) conta
 ADMIN_USERNAME=osmida_ops_nellore
 ADMIN_PASSWORD=<STRONG_RANDOM_PASSWORD_HERE>
 ADMIN_SESSION_SECRET=<64_CHAR_RANDOM_SECRET>
+PARTNER_SESSION_SECRET=<DIFFERENT_64_CHAR_RANDOM_SECRET>
+PARTNER_DISPATCH_SECRET=<ANOTHER_DIFFERENT_64_CHAR_RANDOM_SECRET>
 
 # SMS Gateway (MSG91 & TRAI DLT)
 MSG91_AUTH_KEY=

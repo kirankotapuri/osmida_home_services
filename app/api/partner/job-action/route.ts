@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { globalActiveJobs } from "../jobs/route";
+import { globalActiveJobs, omitVerificationCodes } from "../jobs/route";
+import { getPartnerSession } from "@/lib/auth/partnerSession";
+import type { ServicePartner } from "@/lib/partnerMatching";
 
 export const runtime = "nodejs";
 
@@ -65,9 +67,6 @@ export async function POST(req: Request) {
     const {
       action,
       jobId,
-      partnerId,
-      partnerName,
-      partnerPhone,
       otp,
       startOtp,
       endOtp,
@@ -78,6 +77,16 @@ export async function POST(req: Request) {
       paymentMethod,
       collectedAmount,
     } = body;
+
+    const session = getPartnerSession(req);
+    if (!session) {
+      return NextResponse.json({ error: "Partner session is invalid or expired." }, { status: 401 });
+    }
+
+    const partnerId = session.partnerId;
+    if (body.partnerId && body.partnerId !== partnerId) {
+      return NextResponse.json({ error: "You cannot act on behalf of another partner." }, { status: 403 });
+    }
 
     const actionNorm = String(action || "").toLowerCase().trim();
 
@@ -91,24 +100,51 @@ export async function POST(req: Request) {
     const cleanAfterPhoto = afterPhotoUrl || afterPhoto || null;
 
     const supabase = getSupabaseClient();
+    if (!supabase) {
+      return NextResponse.json({ error: "Partner job storage is not configured." }, { status: 503 });
+    }
+
+    const { data: partner, error: partnerError } = await supabase
+      .from("service_partners")
+      .select("id,name,phone,approval_status")
+      .eq("id", partnerId)
+      .maybeSingle();
+
+    if (partnerError) {
+      console.error("Partner job-action identity lookup error:", partnerError);
+      return NextResponse.json({ error: "Unable to verify partner account." }, { status: 500 });
+    }
+
+    if (!partner || (partner.approval_status && partner.approval_status !== "active")) {
+      return NextResponse.json({ error: "Partner account is unavailable." }, { status: 403 });
+    }
+
+    const partnerName = partner.name;
+    const partnerPhone = partner.phone;
     let job = globalActiveJobs.get(jobId);
 
     // If not in-memory, query Supabase
-    if (!job && supabase) {
-      try {
-        const { data } = await supabase
-          .from("partner_job_assignments")
-          .select("*")
-          .eq("id", jobId)
-          .maybeSingle();
-        if (data) job = data;
-      } catch (err) {
-        console.warn("DB job lookup note:", err);
+    if (!job) {
+      const { data, error } = await supabase
+        .from("partner_job_assignments")
+        .select("*")
+        .eq("id", jobId)
+        .maybeSingle();
+
+      if (error) {
+        console.error("Partner job lookup error:", error);
+        return NextResponse.json({ error: "Unable to load job assignment." }, { status: 500 });
       }
+
+      if (data) job = data;
     }
 
     if (!job) {
       return NextResponse.json({ error: "Job assignment not found" }, { status: 404 });
+    }
+
+    if (job.partner_id !== partnerId) {
+      return NextResponse.json({ error: "This job is assigned to a different partner." }, { status: 403 });
     }
 
     const customerPhone = job.customer_phone || "";
@@ -164,7 +200,7 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: true,
         action: "accept",
-        job,
+        job: omitVerificationCodes(job),
         message: "Job accepted! Customer has been assigned to you.",
       });
     }
@@ -183,7 +219,7 @@ export async function POST(req: Request) {
             .select("*")
             .eq("status", "online");
           if (dbPartners && dbPartners.length > 0) {
-            livePartners = dbPartners as any;
+            livePartners = dbPartners as ServicePartner[];
           }
         } catch (err) {
           console.warn("DB partner cascade query note:", err);
@@ -288,7 +324,7 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: true,
         action: "dispatch",
-        job,
+        job: omitVerificationCodes(job),
         message: "Marked as On The Way. Customer received arrival update!",
       });
     }
@@ -318,7 +354,7 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: true,
         action: "reach_gate",
-        job,
+        job: omitVerificationCodes(job),
         message: "Customer notified: You have arrived at the apartment gate!",
       });
     }
@@ -373,7 +409,7 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: true,
         action: "start",
-        job,
+        job: omitVerificationCodes(job),
         message: "Start OTP verified! Work is now in progress.",
       });
     }
@@ -387,7 +423,7 @@ export async function POST(req: Request) {
 
       job.total_amount = (Number(job.total_amount) || 199) + extraCost;
       job.payout_amount = (Number(job.payout_amount) || 140) + extraPayout;
-      (job as any).duration_hours = (Number((job as any).duration_hours) || 1.0) + extraHours;
+      job.duration_hours = (Number(job.duration_hours) || 1.0) + extraHours;
 
       globalActiveJobs.set(job.id, { ...job });
 
@@ -427,7 +463,7 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: true,
         action: "add_time",
-        job,
+        job: omitVerificationCodes(job),
         message: `Added +${extraMinutes} mins extra work (+₹${extraCost}). New total: ₹${job.total_amount}.`,
       });
     }
@@ -484,7 +520,7 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: true,
         action: "record_cash",
-        job,
+        job: omitVerificationCodes(job),
         message: `Cash payment of ₹${amount} recorded successfully. Escrow released!`,
       });
     }
@@ -506,7 +542,7 @@ export async function POST(req: Request) {
       }
 
       // 2. Validate End OTP: must match expected customer completion OTP
-      const expectedEndOtp = String(job.end_otp || (job as any).otp_end || "").trim();
+      const expectedEndOtp = String(job.end_otp || job.otp_end || "").trim();
       if (expectedEndOtp && (!cleanEndOtp || cleanEndOtp !== expectedEndOtp)) {
         return NextResponse.json(
           {
@@ -536,8 +572,8 @@ export async function POST(req: Request) {
       job.after_photo_url = cleanAfterPhoto;
       job.payment_method = paymentMethod || "cash";
       job.collected_amount = collectedAmount || job.total_amount;
-      (job as any).qc_status = qcResult.pass ? "passed" : "flagged";
-      (job as any).qc_reason = qcResult.reason;
+      job.qc_status = qcResult.pass ? "passed" : "flagged";
+      job.qc_reason = qcResult.reason;
 
       globalActiveJobs.set(job.id, { ...job });
 
@@ -608,15 +644,18 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: true,
         action: "complete",
-        job,
+        job: omitVerificationCodes(job),
         qc: qcResult,
         message: "Job completed! Before/After photos verified, escrow released.",
       });
     }
 
     return NextResponse.json({ error: "Unknown action" }, { status: 400 });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Job action error:", error);
-    return NextResponse.json({ error: error.message || "Failed to process job action" }, { status: 500 });
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Failed to process job action" },
+      { status: 500 }
+    );
   }
 }

@@ -261,6 +261,57 @@ ALTER TABLE public.service_partners ADD COLUMN IF NOT EXISTS aadhaar_url TEXT;
 ALTER TABLE public.service_partners ADD COLUMN IF NOT EXISTS selfie_url TEXT;
 ALTER TABLE public.service_partners ADD COLUMN IF NOT EXISTS approval_status TEXT NOT NULL DEFAULT 'active';
 
+CREATE TABLE IF NOT EXISTS public.partner_auth_attempts (
+  phone TEXT PRIMARY KEY CHECK (phone ~ '^[0-9]{10}$'),
+  failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
+  locked_until TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.partner_auth_attempts ENABLE ROW LEVEL SECURITY;
+GRANT ALL PRIVILEGES ON public.partner_auth_attempts TO service_role;
+
+DROP POLICY IF EXISTS "service_role_all_partner_auth_attempts"
+  ON public.partner_auth_attempts;
+CREATE POLICY "service_role_all_partner_auth_attempts"
+  ON public.partner_auth_attempts
+  FOR ALL TO service_role
+  USING (true)
+  WITH CHECK (true);
+
+CREATE OR REPLACE FUNCTION public.record_partner_auth_failure(p_phone TEXT)
+RETURNS TABLE (failed_attempts INTEGER, locked_until TIMESTAMPTZ)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+  INSERT INTO public.partner_auth_attempts AS attempts (phone, failed_attempts, locked_until)
+  VALUES (p_phone, 1, NULL)
+  ON CONFLICT (phone) DO UPDATE
+  SET
+    failed_attempts = CASE
+      WHEN attempts.locked_until > now() THEN attempts.failed_attempts
+      WHEN attempts.locked_until IS NOT NULL THEN 1
+      ELSE attempts.failed_attempts + 1
+    END,
+    locked_until = CASE
+      WHEN attempts.locked_until > now() THEN attempts.locked_until
+      WHEN (
+        CASE
+          WHEN attempts.locked_until IS NOT NULL THEN 1
+          ELSE attempts.failed_attempts + 1
+        END
+      ) >= 5 THEN now() + INTERVAL '15 minutes'
+      ELSE NULL
+    END,
+    updated_at = now()
+  RETURNING attempts.failed_attempts, attempts.locked_until;
+$$;
+
+REVOKE ALL ON FUNCTION public.record_partner_auth_failure(TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.record_partner_auth_failure(TEXT) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.record_partner_auth_failure(TEXT) TO service_role;
+
 -- ------------------------------------------------------------------------------
 -- 5. PARTNER JOB ASSIGNMENTS (DISPATCH & FIELD EXECUTION)
 -- ------------------------------------------------------------------------------
@@ -275,9 +326,15 @@ CREATE TABLE IF NOT EXISTS public.partner_job_assignments (
   customer_phone TEXT,
   customer_address TEXT,
   locality TEXT,
+  category TEXT,
+  date DATE,
+  time_slot TEXT,
+  duration_hours NUMERIC,
+  total_amount NUMERIC NOT NULL DEFAULT 0,
   payout_amount NUMERIC NOT NULL DEFAULT 140,
   start_otp TEXT NOT NULL DEFAULT LPAD(FLOOR(RANDOM() * 9000 + 1000)::TEXT, 4, '0'),
   end_otp TEXT,
+  payment_status TEXT,
   offered_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   accepted_at TIMESTAMPTZ,
   started_at TIMESTAMPTZ,
@@ -299,9 +356,37 @@ ALTER TABLE public.partner_job_assignments ADD COLUMN IF NOT EXISTS customer_nam
 ALTER TABLE public.partner_job_assignments ADD COLUMN IF NOT EXISTS customer_phone TEXT;
 ALTER TABLE public.partner_job_assignments ADD COLUMN IF NOT EXISTS customer_address TEXT;
 ALTER TABLE public.partner_job_assignments ADD COLUMN IF NOT EXISTS locality TEXT;
+ALTER TABLE public.partner_job_assignments ADD COLUMN IF NOT EXISTS category TEXT;
+ALTER TABLE public.partner_job_assignments ADD COLUMN IF NOT EXISTS date DATE;
+ALTER TABLE public.partner_job_assignments ADD COLUMN IF NOT EXISTS time_slot TEXT;
+ALTER TABLE public.partner_job_assignments ADD COLUMN IF NOT EXISTS duration_hours NUMERIC;
+ALTER TABLE public.partner_job_assignments ADD COLUMN IF NOT EXISTS total_amount NUMERIC NOT NULL DEFAULT 0;
+ALTER TABLE public.partner_job_assignments ADD COLUMN IF NOT EXISTS payment_status TEXT;
 ALTER TABLE public.partner_job_assignments ADD COLUMN IF NOT EXISTS end_otp TEXT;
 ALTER TABLE public.partner_job_assignments ADD COLUMN IF NOT EXISTS before_photo_url TEXT;
 ALTER TABLE public.partner_job_assignments ADD COLUMN IF NOT EXISTS after_photo_url TEXT;
+
+-- -------------------------------------------------------------------------------
+-- 5A. PARTNER EMERGENCY ALERTS
+-- -------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.partner_sos_alerts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  partner_id UUID NOT NULL REFERENCES public.service_partners(id) ON DELETE CASCADE,
+  partner_name TEXT NOT NULL,
+  partner_phone TEXT NOT NULL,
+  job_id TEXT,
+  latitude DOUBLE PRECISION CHECK (latitude BETWEEN -90 AND 90),
+  longitude DOUBLE PRECISION CHECK (longitude BETWEEN -180 AND 180),
+  maps_url TEXT,
+  locality TEXT NOT NULL DEFAULT 'Nellore',
+  status TEXT NOT NULL DEFAULT 'triggered',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_partner_sos_alerts_created_at
+  ON public.partner_sos_alerts(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_partner_sos_alerts_partner_id
+  ON public.partner_sos_alerts(partner_id);
 
 -- ------------------------------------------------------------------------------
 -- 6. WORKER PAYOUTS LEDGER
@@ -361,12 +446,21 @@ ALTER TABLE public.admin_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.service_partners ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.bookings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.partner_job_assignments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.partner_sos_alerts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.worker_payouts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ratings_complaints ENABLE ROW LEVEL SECURITY;
 
 -- Grant permissions to Supabase roles
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role;
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO anon, authenticated;
+
+DROP POLICY IF EXISTS "service_role_all_partner_sos_alerts"
+  ON public.partner_sos_alerts;
+CREATE POLICY "service_role_all_partner_sos_alerts"
+  ON public.partner_sos_alerts
+  FOR ALL TO service_role
+  USING (true)
+  WITH CHECK (true);
 
 -- Service role bypass policies
 DROP POLICY IF EXISTS "service_role_customer_profiles" ON public.customer_profiles;
@@ -401,10 +495,13 @@ DROP POLICY IF EXISTS "public_bookings" ON public.bookings;
 CREATE POLICY "public_bookings" ON public.bookings FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "public_service_partners" ON public.service_partners;
-CREATE POLICY "public_service_partners" ON public.service_partners FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "public_pja" ON public.partner_job_assignments;
-CREATE POLICY "public_pja" ON public.partner_job_assignments FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+-- Partner records and assignments are accessed only through authenticated server APIs.
+REVOKE ALL ON TABLE public.service_partners FROM anon, authenticated;
+REVOKE ALL ON TABLE public.partner_job_assignments FROM anon, authenticated;
+REVOKE ALL ON TABLE public.partner_auth_attempts FROM anon, authenticated;
 
 DROP POLICY IF EXISTS "public_payouts" ON public.worker_payouts;
 CREATE POLICY "public_payouts" ON public.worker_payouts FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);

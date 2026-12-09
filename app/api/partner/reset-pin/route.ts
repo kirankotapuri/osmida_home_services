@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { ServicePartner } from "@/lib/partnerMatching";
+import { hashPartnerPin } from "@/lib/auth/partnerPin";
 import { generateAndSendOtp, verifySubmittedOtp } from "@/lib/sms/otpService";
 
 export const runtime = "nodejs";
@@ -99,10 +100,11 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Aadhaar digits do not match our registered records" }, { status: 400 });
     }
 
+    const hashedPin = await hashPartnerPin(newPin);
     const { error: updateError } = await supabase
       .from("service_partners")
       .update({
-        auth_pin: newPin,
+        auth_pin: hashedPin,
         updated_at: new Date().toISOString(),
       })
       .eq("phone", phone);

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { hashPartnerPin } from "@/lib/auth/partnerPin";
 
 export const runtime = "nodejs";
 
@@ -39,6 +40,7 @@ export async function POST(req: Request) {
     if (!/^\d{4}$/.test(String(pin || ""))) {
       return NextResponse.json({ error: "A 4-digit PIN is required" }, { status: 400 });
     }
+    const hashedPin = await hashPartnerPin(String(pin));
 
     const supabase = getSupabaseClient();
     if (!supabase) {
@@ -49,7 +51,7 @@ export async function POST(req: Request) {
       name: cleanName,
       phone: cleanPhone,
       whatsapp_number: cleanPhone,
-      auth_pin: pin,
+      auth_pin: hashedPin,
       categories: ["cleaning"],
       skills: Array.isArray(skills) && skills.length > 0 ? skills : [
         "Bathroom Cleaning",

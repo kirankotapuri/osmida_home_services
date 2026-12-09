@@ -7,7 +7,6 @@ export interface ServicePartner {
   name: string;
   phone: string;
   whatsapp_number: string;
-  auth_pin: string;
   categories: string[]; // 'cleaning', 'house_help', 'bathroom_cleaning', 'kitchen_cleaning', 'dishwashing', 'general_help'
   skills: string[];
   coverage_localities: string[];
@@ -35,7 +34,7 @@ export interface PartnerJob {
   time_slot: string;
   total_amount: number;
   payout_amount: number;
-  start_otp: string;
+  start_otp?: string;
   end_otp?: string;
   offered_at: string;
   accepted_at?: string;
@@ -47,6 +46,10 @@ export interface PartnerJob {
   payment_method?: "cash" | "upi" | "prepaid";
   payment_status?: "pending" | "cash_collected" | "paid_online";
   at_gate_at?: string;
+  duration_hours?: number;
+  otp_end?: string;
+  qc_status?: "passed" | "flagged";
+  qc_reason?: string;
   matched_partner_id?: string;
   matched_partner_name?: string;
 }
@@ -127,8 +130,8 @@ export function matchPartnersForBooking(
 
   if (eligible.length === 0) {
     return {
-      primaryMatch: allPartners[0] || null,
-      fallbackQueue: allPartners.slice(1),
+      primaryMatch: null,
+      fallbackQueue: [],
     };
   }
 

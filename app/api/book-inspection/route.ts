@@ -215,11 +215,32 @@ export async function POST(req: Request) {
       };
 
       const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
-      fetch(`${siteUrl.replace(/\/$/, "")}/api/partner/dispatch`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(dispatchPayload),
-      }).catch((e) => console.warn("Background partner dispatch note:", e));
+      const dispatchSecret = process.env.PARTNER_DISPATCH_SECRET;
+      if (!dispatchSecret) {
+        console.error("Partner dispatch is not configured; booking remains queued for operations.");
+      } else {
+        void fetch(`${siteUrl.replace(/\/$/, "")}/api/partner/dispatch`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${dispatchSecret}`,
+          },
+          body: JSON.stringify(dispatchPayload),
+        }).then((response) => {
+          if (!response.ok) {
+            console.error(
+              "Background partner dispatch failed:",
+              response.status,
+              "booking remains queued for operations."
+            );
+          }
+        }).catch((error) => {
+          console.error(
+            "Background partner dispatch failed; booking remains queued for operations:",
+            error
+          );
+        });
+      }
     } catch (dispatchErr) {
       console.warn("Non-fatal dispatch trigger note:", dispatchErr);
     }

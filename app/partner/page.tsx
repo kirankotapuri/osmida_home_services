@@ -438,8 +438,10 @@ export default function PartnerPortalPage() {
     return () => clearInterval(interval);
   }, [activeJob?.id, activeJob?.status, activeJob?.started_at]);
 
-  // Load saved session & language on mount and inject worker-specific PWA manifest
+  // Restore the partner session from the HttpOnly server cookie.
   useEffect(() => {
+    let active = true;
+
     try {
       // Start with English by default when opening; partner can toggle to Telugu
       const sessionLang = sessionStorage.getItem("osmida_partner_lang") as PartnerLanguage;
@@ -454,12 +456,7 @@ export default function PartnerPortalPage() {
 
       document.title = "Osmida Partner | Nellore Dispatch Portal";
 
-      const saved = localStorage.getItem("osmida_partner_session");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        setPartner(parsed);
-        setIsOnline(parsed.status !== "offline");
-      }
+      localStorage.removeItem("osmida_partner_session");
       if (typeof window !== "undefined") {
         if (!("Notification" in window)) {
           setPushNotificationStatus("unsupported");
@@ -467,9 +464,40 @@ export default function PartnerPortalPage() {
           setPushNotificationStatus(Notification.permission as any);
         }
       }
-    } catch {} finally {
-      setTimeout(() => setIsAppLoading(false), 250);
+    } catch (error) {
+      console.error("Partner portal initialization failed:", error);
     }
+
+    void (async () => {
+      try {
+        const response = await fetch("/api/partner/auth", { cache: "no-store" });
+        if (!response.ok) {
+          if (response.status !== 401 && response.status !== 403) {
+            throw new Error("Unable to verify partner session.");
+          }
+          return;
+        }
+
+        const data = await response.json();
+        if (active && data.success && data.partner) {
+          setPartner(data.partner);
+          const online = data.partner.status === "online";
+          setIsOnline(online);
+          isOnlineRef.current = online;
+        }
+      } catch (error) {
+        console.error("Partner session restore failed:", error);
+        if (active) {
+          setAuthError("Unable to verify your partner session. Please sign in again.");
+        }
+      } finally {
+        if (active) setIsAppLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   const prevJobIdsRef = useRef<Set<string>>(new Set());
@@ -694,6 +722,21 @@ export default function PartnerPortalPage() {
     try {
       const res = await fetch(`/api/partner/jobs?partnerId=${encodeURIComponent(partnerId)}&isOnline=${currentlyOnline}`);
       const data = await res.json();
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          setPartner(null);
+          setOfferedJobs([]);
+          setActiveJob(null);
+          setCompletedJobs([]);
+          setAuthError(data.error || "Your partner session has expired. Please sign in again.");
+          localStorage.removeItem("osmida_partner_session");
+          void fetch("/api/partner/auth", { method: "DELETE" });
+          return;
+        }
+
+        throw new Error(data.error || "Unable to load jobs.");
+      }
+
       if (data.success) {
         if (!currentlyOnline) {
           setOfferedJobs([]);
@@ -729,6 +772,8 @@ export default function PartnerPortalPage() {
           isInitialJobLoadRef.current = false;
         }
         prevJobIdsRef.current = currentIds;
+      } else {
+        throw new Error(data.error || "Unable to load jobs.");
       }
     } catch (err) {
       console.error("Failed to load jobs:", err);
@@ -769,10 +814,9 @@ export default function PartnerPortalPage() {
       }
 
       setPartner(data.partner);
-      const isPartnerActive = data.partner.status !== "offline";
+      const isPartnerActive = data.partner.status === "online";
       setIsOnline(isPartnerActive);
       isOnlineRef.current = isPartnerActive;
-      localStorage.setItem("osmida_partner_session", JSON.stringify(data.partner));
       fetchJobs(data.partner.id, isPartnerActive);
     } catch (err: any) {
       setAuthError(err.message || "Invalid credentials");
@@ -901,6 +945,9 @@ export default function PartnerPortalPage() {
   // Logout handler
   const handleLogout = () => {
     localStorage.removeItem("osmida_partner_session");
+    void fetch("/api/partner/auth", { method: "DELETE" }).catch((error) => {
+      console.error("Partner session logout failed:", error);
+    });
     setPartner(null);
     setOfferedJobs([]);
     setActiveJob(null);
@@ -949,20 +996,30 @@ export default function PartnerPortalPage() {
     }
 
     try {
-      await fetch("/api/partner/auth", {
+      const response = await fetch("/api/partner/auth", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ partnerId: partner.id, status: target }),
       });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || "Failed to update partner status.");
+      }
+
       const updated = { ...partner, status: target };
       setPartner(updated as ServicePartner);
-      localStorage.setItem("osmida_partner_session", JSON.stringify(updated));
 
       if (nextOnline) {
         fetchJobs(partner.id, true);
       }
     } catch (err) {
       console.error("Status toggle error:", err);
+      setIsOnline(!nextOnline);
+      isOnlineRef.current = !nextOnline;
+      setStatusMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to update partner status.",
+      });
     }
   };
 
@@ -1105,15 +1162,20 @@ export default function PartnerPortalPage() {
     try {
       const res = await fetch("/api/partner/reset", { method: "POST" });
       const data = await res.json();
-      if (res.ok) {
-        setStatusMessage({ type: "success", text: "Cleared! Ready to test fresh customer booking." });
-        setQrData(null);
-        if (partner) {
-          await fetchJobs(partner.id);
-        }
+      if (!res.ok) {
+        throw new Error(data.error || "Test reset is unavailable.");
       }
-    } catch {
-      setStatusMessage({ type: "error", text: "Failed to reset test jobs" });
+
+      setStatusMessage({ type: "success", text: data.message });
+      setQrData(null);
+      if (partner) {
+        await fetchJobs(partner.id);
+      }
+    } catch (error) {
+      setStatusMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "Failed to reset test jobs",
+      });
     }
   };
 
